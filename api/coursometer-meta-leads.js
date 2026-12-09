@@ -138,7 +138,7 @@ async function handleLeadgen(change) {
             html: alertEmailHtml(
                 'נכנס ליד מהשאלון במטא עם מספר טלפון שאינו נייד ישראלי',
                 `המספר שהתקבל: ${rawPhone}. הליד לא נשמר ולא נשלח ללקוח, צריך לטפל בו ידנית.`,
-                { vertical: v.key, name, phone_local: rawPhone, intent: '' }
+                { vertical: v.key, name, phone_local: rawPhone }
             ),
         })
         return
@@ -147,10 +147,6 @@ async function handleLeadgen(change) {
     const examDate = isBagrut
         ? bagrutExamDateWithYear(findAnswer(answers, 'מועד'))
         : examDateWithYear(findAnswer(answers, 'להיבחן'))
-    const lowIntent = isBagrut
-        ? examDate.includes('לא החלטתי')
-        : examDate.includes('מאוחר') || examDate.includes('לא החלטתי')
-    const intent = lowIntent ? 'low' : 'high'
 
     const firstName = name.trim().split(/\s+/)[0] || ''
     const whatsappSent = await sendWhatsApp({
@@ -167,7 +163,7 @@ async function handleLeadgen(change) {
         phone,
         phone_local: '0' + phone.slice(4),
         name,
-        intent,
+        verified: false,
         exam_date: examDate,
         study_mode: findAnswer(answers, 'ללמוד'),
         area: findAnswer(answers, 'אזור'),
@@ -198,13 +194,8 @@ async function handleLeadgen(change) {
     }
 
     let summary = isBagrut
-        ? `ליד בגרויות חדש מאומת מקורסומטר (שאלון מטא)\n`
-        : `ליד חדש מאומת מקורסומטר (שאלון מטא)\n`
-    if (isBagrut) {
-        summary += `סטטוס: ${intent === 'high' ? 'ליד חם' : 'עוד לא החליט על מועד'}\n`
-    } else {
-        summary += `סטטוס: ${intent === 'high' ? 'ליד חם' : 'מועד רחוק'}\n`
-    }
+        ? `ליד בגרויות חדש מקורסומטר (שאלון מטא)\n`
+        : `ליד חדש מקורסומטר (שאלון מטא)\n`
     summary += `שם: ${lead.name}\nטלפון: ${lead.phone_local}\n\n`
     Object.keys(answers).forEach((key) => {
         if (key === 'full name' || key === 'phone number') return
