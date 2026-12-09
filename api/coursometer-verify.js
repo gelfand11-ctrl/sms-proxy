@@ -290,7 +290,7 @@ function leadDetailsHtml(lead) {
 }
 
 function clientEmailHtml(lead) {
-    const title = lead.vertical === 'bagrut' ? 'ליד בגרויות חדש מקורסומטר' : 'ליד חדש מקורסומטר'
+    const title = lead.vertical === 'bagrut' ? 'ליד בגרויות חדש מקורסומטר' : 'ליד פסיכומטרי חדש מקורסומטר'
     return `<div dir="rtl" style="font-family: Arial, sans-serif; font-size: 15px; line-height: 1.7;">
 <h2 style="color:#1F6BFF;">${title}</h2>
 <p>${leadDetailsHtml(lead)}</p>
@@ -563,7 +563,7 @@ export async function processLead(lead, v) {
             subject:
                 lead.vertical === 'bagrut'
                     ? `ליד בגרויות חדש מקורסומטר: ${lead.name}`
-                    : `ליד חדש מקורסומטר: ${lead.name}`,
+                    : `ליד פסיכומטרי חדש מקורסומטר: ${lead.name}`,
             html: clientEmailHtml(lead),
         })
         delivered = true
