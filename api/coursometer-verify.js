@@ -53,6 +53,16 @@ export function normalizeIsraeliMobile(input) {
     return '+972' + d
 }
 
+// Numbers that are clearly made up: the 7 digits after the prefix are one repeated
+// digit (050-0000000, 052-1111111) or a straight run (050-1234567, 054-7654321)
+export function looksFakePhone(phone) {
+    const rest = String(phone || '').slice(-7)
+    if (rest.length !== 7) return true
+    if (/^(\d)\1{6}$/.test(rest)) return true
+    if ('0123456789'.includes(rest) || '9876543210'.includes(rest)) return true
+    return false
+}
+
 export function toText(value) {
     if (value === null || value === undefined) return ''
     if (Array.isArray(value)) return value.map(toText).filter(Boolean).join(', ')
@@ -162,7 +172,6 @@ function leadRecordFields(lead) {
         'Name': lead.name,
         'Phone': lead.phone,
         'Phone Local': lead.phone_local,
-        'Intent': lead.intent,
         'Exam Date': lead.exam_date,
         'Study Mode': lead.study_mode,
         'Area': lead.area,
@@ -210,7 +219,6 @@ function crmPayload(lead) {
             exam_date: lead.exam_date,
             study_mode: lead.study_mode,
             area: lead.area,
-            intent: lead.intent,
             lead_id: lead.event_id,
             source: 'Coursometer',
             vertical: 'bagrut',
@@ -225,7 +233,6 @@ function crmPayload(lead) {
         target_score: lead.target_score,
         area: lead.area,
         current_status: lead.current_status,
-        intent: lead.intent,
         lead_id: lead.event_id,
         source: 'Coursometer',
     }
@@ -287,7 +294,7 @@ function clientEmailHtml(lead) {
     return `<div dir="rtl" style="font-family: Arial, sans-serif; font-size: 15px; line-height: 1.7;">
 <h2 style="color:#1F6BFF;">${title}</h2>
 <p>${leadDetailsHtml(lead)}</p>
-<p style="color:#64748B; font-size:13px;">הטלפון אומת בקוד SMS. מומלץ לחזור לליד בהקדם האפשרי.</p>
+<p style="color:#64748B; font-size:13px;">${lead.verified ? 'הטלפון אומת בקוד SMS. ' : ''}מומלץ לחזור לליד בהקדם האפשרי.</p>
 </div>`
 }
 
@@ -295,7 +302,7 @@ export function alertEmailHtml(title, text, lead) {
     return `<div dir="rtl" style="font-family: Arial, sans-serif; font-size: 15px; line-height: 1.7;">
 <h2 style="color:#DC2626;">${escapeHtml(title)}</h2>
 <p>${escapeHtml(text)}</p>
-<p>${leadDetailsHtml(lead)}<b>סיווג:</b> ${escapeHtml(lead.intent)}</p>
+<p>${leadDetailsHtml(lead)}</p>
 </div>`
 }
 
@@ -524,10 +531,7 @@ export async function processLead(lead, v) {
     const record = await db.create(v.leadsTable, leadRecordFields(lead))
 
     // 3. Find the next eligible client in this vertical
-    const client = await db.findOne(v.clientsTable, {
-        view: 'Eligible',
-        formula: `OR('${lead.intent}'='high', {Accepts Low Intent})`,
-    })
+    const client = await db.findOne(v.clientsTable, { view: 'Eligible' })
 
     if (!client) {
         await mail.send({
@@ -649,18 +653,29 @@ export default async function handler(req, res) {
     const serviceSid = process.env.TWILIO_SERVICE_SID_COURSOMETER
     const waFrom = process.env.TWILIO_WA_FROM_COURSOMETER
 
-    if (!accountSid || !authToken || !serviceSid) {
+    const body = req.body || {}
+    // direct: the lead arrives without an SMS code (site setting "SMS Verification" off)
+    const direct = body.mode === 'direct'
+
+    if (!accountSid || !authToken || (!direct && !serviceSid)) {
         console.log('Coursometer verify: missing env variables')
         return res.status(500).json({ valid: false, error: 'server_config' })
     }
 
-    const body = req.body || {}
     const v = getVertical(body.vertical)
     const waTemplate = process.env[v.waTemplateEnv]
     const phone = normalizeIsraeliMobile(body.phone)
     const code = String(body.code || '').replace(/\D/g, '')
     const answers = body.answers || {}
     const attribution = body.attribution || {}
+
+    if (direct) {
+        if (!phone || looksFakePhone(phone)) {
+            return res.status(200).json({ valid: false, error: 'invalid_phone' })
+        }
+        await handleLead({ body, v, phone, answers, attribution, accountSid, authToken, waFrom, waTemplate, verified: false })
+        return res.status(200).json({ valid: true })
+    }
 
     if (!phone || !code) {
         return res.status(400).json({ valid: false, error: 'missing_fields' })
@@ -699,14 +714,15 @@ export default async function handler(req, res) {
         return res.status(200).json({ valid: false, error: 'wrong_code' })
     }
 
-    const isBagrut = v.key === 'bagrut'
+    await handleLead({ body, v, phone, answers, attribution, accountSid, authToken, waFrom, waTemplate, verified: true })
+    return res.status(200).json({ valid: true })
+}
 
-    // Intent: bagrut is low only for "עוד לא החלטתי"; psychometric is unchanged
+/* ---------------- One lead from the site (verified or direct) ---------------- */
+
+async function handleLead({ body, v, phone, answers, attribution, accountSid, authToken, waFrom, waTemplate, verified }) {
+    const isBagrut = v.key === 'bagrut'
     const examDate = isBagrut ? findAnswer(answers, 'מועד') : findAnswer(answers, 'להיבחן')
-    const lowIntent = isBagrut
-        ? examDate.includes('לא החלטתי')
-        : examDate.includes('מאוחר') || examDate.includes('לא החלטתי')
-    const intent = lowIntent ? 'low' : 'high'
 
     const name = findAnswer(answers, 'שם מלא')
     const firstName = name.trim().split(/\s+/)[0] || ''
@@ -725,7 +741,7 @@ export default async function handler(req, res) {
         phone,
         phone_local: '0' + phone.slice(4),
         name,
-        intent,
+        verified,
         exam_date: examDate,
         study_mode: findAnswer(answers, 'ללמוד'),
         area: findAnswer(answers, 'אזור'),
@@ -755,14 +771,10 @@ export default async function handler(req, res) {
         lead.current_status = findAnswer(answers, 'עושה כרגע')
     }
 
+    const verifiedWord = verified ? 'מאומת ' : ''
     let summary = isBagrut
-        ? `ליד בגרויות חדש מאומת מקורסומטר\n`
-        : `ליד חדש מאומת מקורסומטר\n`
-    if (isBagrut) {
-        summary += `סטטוס: ${intent === 'high' ? 'ליד חם' : 'עוד לא החליט על מועד'}\n`
-    } else {
-        summary += `סטטוס: ${intent === 'high' ? 'ליד חם' : 'מועד רחוק'}\n`
-    }
+        ? `ליד בגרויות חדש ${verifiedWord}מקורסומטר\n`
+        : `ליד חדש ${verifiedWord}מקורסומטר\n`
     summary += `שם: ${lead.name}\nטלפון: ${lead.phone_local}\n\n`
     Object.keys(answers).forEach((key) => {
         summary += `${key}\n← ${toText(answers[key])}\n\n`
@@ -789,6 +801,4 @@ export default async function handler(req, res) {
             console.log('Coursometer alert email failed:', mailErr.message)
         }
     }
-
-    return res.status(200).json({ valid: true, intent })
 }
