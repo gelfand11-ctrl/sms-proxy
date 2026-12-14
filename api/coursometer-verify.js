@@ -238,6 +238,90 @@ function crmPayload(lead) {
     }
 }
 
+/* ---------------- Plando CRM ---------------- */
+
+const PLANDO_DEFAULT_URL = 'https://plando.co.il/contacts/lead_form1'
+
+// "CRM Settings" in the client's row: one "parameter=value" per line, copied from
+// Plando's "פרמטרים לממשק" table (access_key, contact[lead_origin_cat_id], ...)
+function parseCrmSettings(text) {
+    const out = {}
+    String(text || '')
+        .split(/\r?\n/)
+        .forEach((line) => {
+            const i = line.indexOf('=')
+            if (i <= 0) return
+            const key = line.slice(0, i).trim()
+            const value = line.slice(i + 1).trim()
+            if (key) out[key] = value
+        })
+    return out
+}
+
+// The answer to the form question, for the remarks field
+function leadDetailsText(lead) {
+    const row = (label, value) => (value ? `${label}: ${value}` : '')
+    const rows =
+        lead.vertical === 'bagrut'
+            ? [
+                  row('מה מחפש', lead.looking_for),
+                  row('מקצועות', lead.subjects),
+                  row('יחידות במתמטיקה', lead.math_units),
+                  row('יחידות באנגלית', lead.english_units),
+                  row('מועד בחינה', lead.exam_date),
+                  row('אזור', lead.area),
+              ]
+            : [
+                  row('מה עושה כרגע', lead.current_status),
+                  row('מועד בחינה', lead.exam_date),
+                  row('פעם ראשונה או שיפור', lead.first_time),
+                  row('אזור', lead.area),
+              ]
+    return rows.filter(Boolean).join('\n')
+}
+
+function plandoBody(lead, settings) {
+    const params = new URLSearchParams()
+    params.set('no_redirect', '1')
+    Object.entries(settings).forEach(([k, v]) => params.set(k, v))
+    params.set('name', lead.name || '')
+    params.set('phone', lead.phone_local)
+    const label = lead.vertical === 'bagrut' ? 'ליד בגרויות' : 'ליד פסיכומטרי'
+    const details = leadDetailsText(lead)
+    params.set('contact[remark]', `מקור: קורסומטר (${label})` + (details ? `\n${details}` : ''))
+    return params.toString()
+}
+
+// Sends the lead to the client's system. Returns { ok, status, text }
+async function sendToCrm(lead, cf) {
+    const type = String(cf['CRM Type'] || 'Webhook').trim()
+
+    if (type === 'Plando') {
+        const settings = parseCrmSettings(cf['CRM Settings'])
+        if (!settings['access_key']) {
+            return { ok: false, status: 0, text: 'חסר access_key בהגדרות ה-CRM של הלקוח' }
+        }
+        const url = cf['CRM Webhook URL'] || PLANDO_DEFAULT_URL
+        const r = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: plandoBody(lead, settings),
+        })
+        const text = await r.text().catch(() => '')
+        console.log('Coursometer Plando response:', r.status, text.slice(0, 300))
+        return { ok: r.ok, status: r.status, text }
+    }
+
+    const url = cf['CRM Webhook URL']
+    if (!url) return { ok: false, status: 0, text: 'missing_url' }
+    const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(crmPayload(lead)),
+    })
+    return { ok: r.ok, status: r.status, text: '' }
+}
+
 /* ---------------- Email ---------------- */
 
 export function mailer() {
@@ -570,14 +654,14 @@ export async function processLead(lead, v) {
     }
 
     if (method === 'CRM' || method === 'Both') {
-        const url = cf['CRM Webhook URL']
-        if (url) {
-            const crmRes = await fetch(url, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(crmPayload(lead)),
-            })
-            if (crmRes.ok) {
+        let crm
+        try {
+            crm = await sendToCrm(lead, cf)
+        } catch (err) {
+            crm = { ok: false, status: 0, text: err.message }
+        }
+        if (crm.text !== 'missing_url') {
+            if (crm.ok) {
                 delivered = true
             } else {
                 await mail.send({
@@ -585,7 +669,7 @@ export async function processLead(lead, v) {
                     subject: `${prefix}שליחה למערכת של לקוח נכשלה: ${lead.name}`,
                     html: alertEmailHtml(
                         `השליחה למערכת של ${cf['Client Name'] || 'הלקוח'} נכשלה`,
-                        `המערכת החזירה שגיאה ${crmRes.status}. צריך להעביר את הליד ידנית.`,
+                        `המערכת החזירה שגיאה ${crm.status}${crm.text ? ' (' + String(crm.text).slice(0, 200) + ')' : ''}. צריך להעביר את הליד ידנית.`,
                         lead
                     ),
                 })
