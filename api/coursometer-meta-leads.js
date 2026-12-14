@@ -128,6 +128,16 @@ async function handleLeadgen(change) {
 
     const name = answers['full name'] || findAnswer(answers, 'name') || ''
     const rawPhone = answers['phone number'] || findAnswer(answers, 'phone') || ''
+
+    // High-school students are not leads: no Airtable, no WhatsApp, nothing to the client
+    const isHighSchool = Object.keys(answers).some(
+        (k) => k !== 'full name' && k !== 'phone number' && String(answers[k]).includes('תיכון')
+    )
+    if (isHighSchool) {
+        console.log('Coursometer Meta lead skipped (high school):', v.key, leadgenId)
+        return
+    }
+
     const phone = normalizeIsraeliMobile(rawPhone)
 
     if (!phone) {
