@@ -138,6 +138,17 @@ async function handleLeadgen(change) {
         return
     }
 
+    // People still in military or national service (psychometric only): same, nothing at all
+    const isInService =
+        !isBagrut &&
+        Object.keys(answers).some(
+            (k) => k !== 'full name' && k !== 'phone number' && String(answers[k]).includes('בשירות צבאי')
+        )
+    if (isInService) {
+        console.log('Coursometer Meta lead skipped (in service):', v.key, leadgenId)
+        return
+    }
+
     const phone = normalizeIsraeliMobile(rawPhone)
 
     if (!phone) {
