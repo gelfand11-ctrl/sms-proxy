@@ -609,6 +609,12 @@ function isHighSchoolLead(lead) {
     return String(lead.current_status || '').includes('תיכון')
 }
 
+// People still in military or national service (same psychometric answer) are not leads
+function isInServiceLead(lead) {
+    if (lead.vertical === 'bagrut') return false
+    return String(lead.current_status || '').includes('בשירות צבאי')
+}
+
 export async function processLead(lead, v) {
     const db = airtable()
     const mail = mailer()
@@ -627,6 +633,12 @@ export async function processLead(lead, v) {
     if (isHighSchoolLead(lead)) {
         console.log('Coursometer: high-school answer, skipping', v.key, lead.phone)
         return { status: 'high_school' }
+    }
+
+    // 1c. People still in service are not leads: not saved, not sent to a client
+    if (isInServiceLead(lead)) {
+        console.log('Coursometer: in-service answer, skipping', v.key, lead.phone)
+        return { status: 'in_service' }
     }
 
     // 2. Save the lead
@@ -847,6 +859,12 @@ async function handleLead({ body, v, phone, answers, attribution, accountSid, au
     // High-school students: stop here, before the WhatsApp message and before Airtable
     if (!isBagrut && findAnswer(answers, 'עושה כרגע').includes('תיכון')) {
         console.log('Coursometer: high-school answer from the site, skipping', v.key, phone)
+        return
+    }
+
+    // People still in service: same, stop before the WhatsApp message and before Airtable
+    if (!isBagrut && findAnswer(answers, 'עושה כרגע').includes('בשירות צבאי')) {
+        console.log('Coursometer: in-service answer from the site, skipping', v.key, phone)
         return
     }
 
