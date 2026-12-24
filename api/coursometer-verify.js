@@ -309,7 +309,13 @@ async function sendToCrm(lead, cf) {
         })
         const text = await r.text().catch(() => '')
         console.log('Coursometer Plando response:', r.status, text.slice(0, 300))
-        return { ok: r.ok, status: r.status, text }
+        // Plando answers 200 even when it rejects the lead; the real result is in "err"
+        let accepted = false
+        try {
+            const data = JSON.parse(text)
+            accepted = String(data.err) === '0'
+        } catch {}
+        return { ok: r.ok && accepted, status: r.status, text }
     }
 
     const url = cf['CRM Webhook URL']
