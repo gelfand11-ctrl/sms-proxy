@@ -603,6 +603,12 @@ async function pauseSocialIfNoCapacity(db, mail, excludeClientId, v) {
 
 /* ---------------- Lead processing ---------------- */
 
+// High-school students (psychometric "what are you doing now" answer) are not leads
+function isHighSchoolLead(lead) {
+    if (lead.vertical === 'bagrut') return false
+    return String(lead.current_status || '').includes('תיכון')
+}
+
 export async function processLead(lead, v) {
     const db = airtable()
     const mail = mailer()
@@ -617,8 +623,29 @@ export async function processLead(lead, v) {
         return { status: 'duplicate' }
     }
 
+    // 1b. High-school students are not leads: not saved, not sent to a client
+    if (isHighSchoolLead(lead)) {
+        console.log('Coursometer: high-school answer, skipping', v.key, lead.phone)
+        return { status: 'high_school' }
+    }
+
     // 2. Save the lead
     const record = await db.create(v.leadsTable, leadRecordFields(lead))
+
+    // 2b. A lead without a name stays in Airtable but is not sent to a client
+    if (!String(lead.name || '').trim()) {
+        console.log('Coursometer: lead without a name, not sent to a client', v.key, lead.phone)
+        await mail.send({
+            to: mail.admin,
+            subject: `${prefix}ליד בלי שם, לא נשלח ללקוח: ${lead.phone_local}`,
+            html: alertEmailHtml(
+                'נכנס ליד בלי שם',
+                'הליד נשמר ב-Airtable אבל לא נשלח ללקוח, כי אין לו שם. אם הוא תקין, צריך להעביר אותו ללקוח ידנית.',
+                lead
+            ),
+        })
+        return { status: 'no_name' }
+    }
 
     // 3. Find the next eligible client in this vertical
     const client = await db.findOne(v.clientsTable, { view: 'Eligible' })
@@ -816,6 +843,12 @@ async function handleLead({ body, v, phone, answers, attribution, accountSid, au
 
     const name = findAnswer(answers, 'שם מלא')
     const firstName = name.trim().split(/\s+/)[0] || ''
+
+    // High-school students: stop here, before the WhatsApp message and before Airtable
+    if (!isBagrut && findAnswer(answers, 'עושה כרגע').includes('תיכון')) {
+        console.log('Coursometer: high-school answer from the site, skipping', v.key, phone)
+        return
+    }
 
     const whatsappSent = await sendWhatsApp({
         accountSid,
